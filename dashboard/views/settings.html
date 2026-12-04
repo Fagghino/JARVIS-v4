@@ -1182,6 +1182,11 @@
               <span class="tab-icon">🎮</span>
               <span>Giochi Gratis</span>
             </button>
+            <button type="button" class="sidebar-btn" data-tab="tab-minecraft"
+              onclick="switchSettingsTab('tab-minecraft', this)">
+              <span class="tab-icon">⛏️</span>
+              <span>Server Minecraft</span>
+            </button>
             <button type="button" class="sidebar-btn" data-tab="tab-other"
               onclick="switchSettingsTab('tab-other', this)">
               <span class="tab-icon">⚙️</span>
@@ -1795,6 +1800,20 @@
                     <span class="cyber-slider"></span>
                   </label>
                 </div>
+
+                <div class="feature-switch-bar">
+                  <div class="switch-label-wrap">
+                    <span style="font-size: 1.4rem;">⛏️</span>
+                    <div>
+                      <div class="switch-title">/mcstatus (Stato Server Minecraft)</div>
+                      <div class="switch-sub">Permette ai membri di verificare stato, giocatori online, versione e MOTD dei server Minecraft Java configurati.</div>
+                    </div>
+                  </div>
+                  <label class="cyber-toggle">
+                    <input type="checkbox" id="cmd_mcstatus" name="cmd_mcstatus" checked>
+                    <span class="cyber-slider"></span>
+                  </label>
+                </div>
               </div>
             </div>
 
@@ -1891,7 +1910,50 @@
             </div>
 
             <!-- ================================================================
-               TAB 9: ALTRO & LINK
+               TAB 9: SERVER MINECRAFT (JAVA EDITION)
+               ================================================================ -->
+            <div class="tab-pane" id="tab-minecraft">
+              <div class="pane-header">
+                <div>
+                  <h2 class="pane-title"><span>⛏️</span> Server Minecraft (Java Edition)</h2>
+                  <div class="pane-desc">Monitora uno o più server Minecraft Java in tempo reale con Embed live auto-aggiornati, lista giocatori e avvisi di stato.</div>
+                </div>
+                <button type="button" id="btnOpenNewMinecraftModal" class="btn btn-secondary" onclick="openMinecraftModal()"
+                  style="font-size: 0.85rem; padding: 8px 16px;">
+                  ➕ Aggiungi Server
+                </button>
+              </div>
+
+              <!-- Switch Principale Modulo Minecraft -->
+              <div class="feature-switch-bar" style="margin-bottom: 24px;">
+                <div class="switch-label-wrap">
+                  <span style="font-size: 1.4rem;">⛏️</span>
+                  <div>
+                    <div class="switch-title">Modulo Monitoraggio Minecraft</div>
+                    <div class="switch-sub">Abilita o disabilita l'aggiornamento automatico delle Live Card e il comando <code>/mcstatus</code> su questo server.</div>
+                  </div>
+                </div>
+                <label class="cyber-toggle">
+                  <input type="checkbox" id="featureMinecraftEnabled" name="featureMinecraftEnabled" checked>
+                  <span class="cyber-slider"></span>
+                </label>
+              </div>
+
+              <!-- Lista Server Configurati -->
+              <div id="minecraftServersContainer" style="overflow-x: auto;">
+                <p style="color: var(--text-muted); font-size: 0.9rem;">Caricamento server Minecraft configurati...</p>
+              </div>
+
+              <div class="embed-badge-note">
+                <span style="font-size: 1.2rem;">💡</span>
+                <div>
+                  <strong>Suggerimento:</strong> I server Java mostrano automaticamente i giocatori online (campione fino a ~12 giocatori). Per server più grandi, abilita <code>enable-query=true</code> in <code>server.properties</code> per vedere la lista completa. I server Aternos spenti vengono rilevati in automatico.
+                </div>
+              </div>
+            </div>
+
+            <!-- ================================================================
+               TAB 10: ALTRO & LINK
                ================================================================ -->
             <div class="tab-pane" id="tab-other">
               <div class="pane-header">
@@ -1969,6 +2031,114 @@
           <button type="button" id="btnSaveRoleModal" class="btn-master-save" onclick="saveNewReactionRole()"
             style="font-size: 0.88rem; padding: 10px 20px;">
             Salva Regola
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- ================================================================
+       MODALE CONFIGURAZIONE SERVER MINECRAFT (JAVA)
+       ================================================================ -->
+    <div class="role-modal" id="minecraftServerModal">
+      <div class="role-modal-card" style="max-width: 600px; max-height: 90vh; overflow-y: auto;">
+        <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 18px;">
+          <h3 id="mcModalHeading" style="font-size: 1.2rem; font-weight: 800; color: #fff;">⛏️ Aggiungi Server Minecraft Java</h3>
+          <button type="button" onclick="closeMinecraftModal()"
+            style="background: transparent; border: none; color: #94a3b8; font-size: 1.3rem; cursor: pointer;">✕</button>
+        </div>
+
+        <input type="hidden" id="mcModalId" value="">
+
+        <div class="form-group">
+          <label class="form-label" for="mcModalName">Nome Identificativo del Server</label>
+          <input type="text" id="mcModalName" class="form-control" maxlength="64" placeholder="Es. Survival SMP, Vanilla Amici...">
+        </div>
+
+        <div class="form-row">
+          <div class="form-group">
+            <label class="form-label" for="mcModalHost">Indirizzo IP o Dominio (Java)</label>
+            <input type="text" id="mcModalHost" class="form-control" maxlength="253" placeholder="Es. play.mioserver.it">
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="mcModalPort">Porta (Opzionale)</label>
+            <input type="number" id="mcModalPort" class="form-control" min="1" max="65535" placeholder="Auto (SRV / 25565)">
+          </div>
+        </div>
+
+        <div style="display: flex; align-items: center; gap: 12px; margin-bottom: 16px; flex-wrap: wrap;">
+          <button type="button" id="btnTestMcPreview" class="btn btn-secondary" onclick="testMinecraftPreview()"
+            style="font-size: 0.84rem; padding: 8px 14px;">
+            🔍 Verifica Connessione
+          </button>
+          <span style="font-size: 0.78rem; color: var(--text-muted);">Controlla stato, icona e giocatori prima di salvare.</span>
+        </div>
+
+        <div id="mcPreviewResultBox" style="display: none; margin-bottom: 18px; padding: 14px; border-radius: 12px; background: rgba(0, 180, 216, 0.06); border: 1px solid rgba(0, 180, 216, 0.25);"></div>
+
+        <div class="form-row">
+          <div class="form-group">
+            <label class="form-label" for="mcModalMode">Modalità Monitoraggio</label>
+            <select id="mcModalMode" class="form-control">
+              <option value="live_embed">Messaggio Live Auto-Aggiornato</option>
+              <option value="both">Messaggio Live + Avvisi Online/Offline</option>
+              <option value="status_alerts">Solo Avvisi Online / Offline</option>
+              <option value="command_only">Solo Comando /mcstatus</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="mcModalChannel">Canale Discord Destinazione</label>
+            <select id="mcModalChannel" class="form-control text-channel-select"></select>
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label class="form-label" for="mcModalAlertRole">Ruolo da Taggare su Avviso Cambio Stato (Opzionale)</label>
+          <select id="mcModalAlertRole" class="form-control">
+            <option value="">Nessun tag (Silenzioso)</option>
+            <option value="everyone">@everyone</option>
+          </select>
+        </div>
+
+        <div style="background: rgba(255, 255, 255, 0.03); border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 12px; padding: 14px; margin-bottom: 16px;">
+          <div style="font-size: 0.85rem; font-weight: 700; color: #fff; margin-bottom: 10px;">⚙️ Dettagli mostrati nell'Embed</div>
+          <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px; font-size: 0.84rem; color: #e2e8f0;">
+            <label style="display: flex; align-items: center; gap: 8px; cursor: pointer;">
+              <input type="checkbox" id="mcOptPlayersList" checked style="accent-color: var(--cyan-primary);">
+              <span>Lista giocatori online</span>
+            </label>
+            <label style="display: flex; align-items: center; gap: 8px; cursor: pointer;">
+              <input type="checkbox" id="mcOptMotd" checked style="accent-color: var(--cyan-primary);">
+              <span>Descrizione (MOTD)</span>
+            </label>
+            <label style="display: flex; align-items: center; gap: 8px; cursor: pointer;">
+              <input type="checkbox" id="mcOptVersion" checked style="accent-color: var(--cyan-primary);">
+              <span>Versione Minecraft</span>
+            </label>
+            <label style="display: flex; align-items: center; gap: 8px; cursor: pointer;">
+              <input type="checkbox" id="mcOptLatency" checked style="accent-color: var(--cyan-primary);">
+              <span>Latenza / Ping (ms)</span>
+            </label>
+            <label style="display: flex; align-items: center; gap: 8px; cursor: pointer;">
+              <input type="checkbox" id="mcOptSoftware" style="accent-color: var(--cyan-primary);">
+              <span>Software (es. Paper/Spigot)</span>
+            </label>
+            <label style="display: flex; align-items: center; gap: 8px; cursor: pointer;">
+              <input type="checkbox" id="mcOptAternos" checked style="accent-color: var(--cyan-primary);">
+              <span>Rileva Aternos Offline</span>
+            </label>
+          </div>
+        </div>
+
+        <label style="display: flex; align-items: center; gap: 10px; cursor: pointer; font-size: 0.88rem; color: #fff; margin-bottom: 18px;">
+          <input type="checkbox" id="mcModalEnabled" checked style="width: 17px; height: 17px; accent-color: var(--cyan-primary);">
+          <span><strong>Monitoraggio attivo</strong> per questo server Minecraft</span>
+        </label>
+
+        <div style="display: flex; justify-content: flex-end; gap: 12px; margin-top: 16px;">
+          <button type="button" class="btn btn-secondary" onclick="closeMinecraftModal()" style="font-size: 0.88rem;">Annulla</button>
+          <button type="button" id="btnSaveMcModal" class="btn-master-save" onclick="saveMinecraftServer()"
+            style="font-size: 0.88rem; padding: 10px 20px;">
+            Salva Server
           </button>
         </div>
       </div>
