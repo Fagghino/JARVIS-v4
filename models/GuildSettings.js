@@ -28,14 +28,16 @@ const guildSettingsSchema = new mongoose.Schema({
     welcomeEnabled: { type: Boolean, default: true },
     reactionRolesEnabled: { type: Boolean, default: true },
     counterEnabled: { type: Boolean, default: true },
-    freeGamesEnabled: { type: Boolean, default: false }
+    freeGamesEnabled: { type: Boolean, default: false },
+    minecraftEnabled: { type: Boolean, default: true }
   },
   commands: {
     flip: { type: Boolean, default: true },
     ping: { type: Boolean, default: true },
     roll: { type: Boolean, default: true },
     serverinfo: { type: Boolean, default: true },
-    userinfo: { type: Boolean, default: true }
+    userinfo: { type: Boolean, default: true },
+    mcstatus: { type: Boolean, default: true }
   }
 }, { timestamps: true });
 
