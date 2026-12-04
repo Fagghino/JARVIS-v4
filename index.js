@@ -18,6 +18,7 @@ const counter = require("./misc/counter");
 const welcome = require("./misc/welcome");
 const { handleXP, handleVoiceXP, flushCache } = require("./misc/level.js");
 const { handleReactionAdd, handleReactionRemove } = require("./misc/reactionRoles");
+const { startMinecraftMonitor, stopMinecraftMonitor } = require("./misc/minecraftMonitor");
 const { getGuildConfig } = require("./utils/guildSettings.js");
 const fs = require("fs");
 const { checkCooldown } = require("./utils/cooldown");
@@ -82,6 +83,7 @@ client.once("ready", () => {
   // Avvia i moduli di background
   counter(client);
   welcome(client);
+  startMinecraftMonitor(client);
 
   // Pre-fetch del profilo bot completo per memorizzare banner e accent color globali
   client.user.fetch(true).catch((err) => {
@@ -215,6 +217,7 @@ process.on('uncaughtException', async (err) => {
 // Shutdown pulito
 process.on('SIGINT', async () => {
   console.log('\n⚠️ [SIGINT] Disconnessione pulita di JARVIS...');
+  stopMinecraftMonitor();
   try {
     await flushCache();
   } catch (err) {
@@ -230,6 +233,7 @@ process.on('SIGINT', async () => {
 
 process.on('SIGTERM', async () => {
   console.log('\n⚠️ [SIGTERM] Segnale di arresto ricevuto.');
+  stopMinecraftMonitor();
   try {
     await flushCache();
   } catch (err) {
