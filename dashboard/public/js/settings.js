@@ -472,6 +472,8 @@ document.addEventListener("DOMContentLoaded", async () => {
     document.getElementById("featureLevelUpNotificationEnabled").checked = feat.levelUpNotificationEnabled !== false;
     const elFreeGamesFeat = document.getElementById("featureFreeGamesEnabled");
     if (elFreeGamesFeat) elFreeGamesFeat.checked = feat.freeGamesEnabled === true;
+    const elMinecraftFeat = document.getElementById("featureMinecraftEnabled");
+    if (elMinecraftFeat) elMinecraftFeat.checked = feat.minecraftEnabled !== false;
 
     // Popola Slider Toggle Comandi
     const cmds = currentConfig.commands || {};
@@ -480,12 +482,14 @@ document.addEventListener("DOMContentLoaded", async () => {
     document.getElementById("cmd_ping").checked = cmds.ping !== false;
     document.getElementById("cmd_serverinfo").checked = cmds.serverinfo !== false;
     document.getElementById("cmd_userinfo").checked = cmds.userinfo !== false;
+    const elCmdMc = document.getElementById("cmd_mcstatus");
+    if (elCmdMc) elCmdMc.checked = cmds.mcstatus !== false;
 
     // Render Quick Recap Moduli
     renderQuickRecap(feat, cmds);
 
-    // Carica Reaction Roles
-    await loadReactionRoles();
+    // Carica Reaction Roles e Server Minecraft
+    await Promise.all([loadReactionRoles(), loadMinecraftServers()]);
 
     const loader = document.getElementById("settingsLoader");
     if (loader) loader.style.display = "none";
@@ -535,14 +539,16 @@ document.addEventListener("DOMContentLoaded", async () => {
         counterEnabled: document.getElementById("featureCounterEnabled").checked,
         xpEnabled: document.getElementById("featureXpEnabled").checked,
         levelUpNotificationEnabled: document.getElementById("featureLevelUpNotificationEnabled").checked,
-        freeGamesEnabled: document.getElementById("featureFreeGamesEnabled") ? document.getElementById("featureFreeGamesEnabled").checked : false
+        freeGamesEnabled: document.getElementById("featureFreeGamesEnabled") ? document.getElementById("featureFreeGamesEnabled").checked : false,
+        minecraftEnabled: document.getElementById("featureMinecraftEnabled") ? document.getElementById("featureMinecraftEnabled").checked : true
       },
       commands: {
         flip: document.getElementById("cmd_flip").checked,
         roll: document.getElementById("cmd_roll").checked,
         ping: document.getElementById("cmd_ping").checked,
         serverinfo: document.getElementById("cmd_serverinfo").checked,
-        userinfo: document.getElementById("cmd_userinfo").checked
+        userinfo: document.getElementById("cmd_userinfo").checked,
+        mcstatus: document.getElementById("cmd_mcstatus") ? document.getElementById("cmd_mcstatus").checked : true
       }
     };
 
@@ -689,17 +695,18 @@ function populateSelects() {
     });
   });
 
-  // Popola selettore ruolo per Notifiche Giochi Gratis
-  const freeGamesRoleSelect = document.getElementById("freeGamesRoleId");
-  if (freeGamesRoleSelect) {
-    freeGamesRoleSelect.innerHTML = '<option value="">Nessun tag (Silenzioso)</option><option value="everyone">@everyone</option>';
+  // Popola selettore ruolo per Notifiche Giochi Gratis e Avvisi Minecraft
+  ["freeGamesRoleId", "mcModalAlertRole"].forEach(selectId => {
+    const roleSel = document.getElementById(selectId);
+    if (!roleSel) return;
+    roleSel.innerHTML = '<option value="">Nessun tag (Silenzioso)</option><option value="everyone">@everyone</option>';
     serverRoles.forEach(r => {
       const opt = document.createElement("option");
       opt.value = r.id;
       opt.textContent = `@${r.name}`;
-      freeGamesRoleSelect.appendChild(opt);
+      roleSel.appendChild(opt);
     });
-  }
+  });
 }
 
 function renderQuickRecap(features = {}, commands = {}) {
@@ -710,10 +717,11 @@ function renderQuickRecap(features = {}, commands = {}) {
     { name: "Reaction Roles", key: "reactionRolesEnabled", icon: "🎭" },
     { name: "Contatori Canali Vocali", key: "counterEnabled", icon: "📈" },
     { name: "Sistema XP & Livelli", key: "xpEnabled", icon: "🏆" },
-    { name: "Giochi Gratis", key: "freeGamesEnabled", icon: "🎮" }
+    { name: "Giochi Gratis", key: "freeGamesEnabled", icon: "🎮" },
+    { name: "Monitoraggio Minecraft", key: "minecraftEnabled", icon: "⛏️" }
   ];
 
-  const cmdList = ['flip', 'ping', 'roll', 'serverinfo', 'userinfo'];
+  const cmdList = ['flip', 'ping', 'roll', 'serverinfo', 'userinfo', 'mcstatus'];
   const activeCmdsCount = cmdList.filter(c => commands[c] !== false).length;
 
   listEl.innerHTML = modules.map(m => {
@@ -736,7 +744,7 @@ function renderQuickRecap(features = {}, commands = {}) {
         <span style="font-size: 0.88rem; font-weight: 600; color: #fff;">Comandi Slash Attivi</span>
       </div>
       <span style="font-size: 0.72rem; font-weight: 700; color: #00d2ff; background: rgba(0,210,255,0.1); padding: 2px 8px; border-radius: 8px;">
-        ${activeCmdsCount} / 5 ATTIVI
+        ${activeCmdsCount} / ${cmdList.length} ATTIVI
       </span>
     </div>
   `;
@@ -1041,5 +1049,351 @@ function switchAnalyticsRange(days, btn) {
   document.querySelectorAll(".btn-analytics-range").forEach((b) => b.classList.remove("active"));
   if (btn) btn.classList.add("active");
   loadAnalyticsCharts(days);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// GESTIONE MONITORAGGIO SERVER MINECRAFT (JAVA EDITION)
+// ─────────────────────────────────────────────────────────────────────────────
+let minecraftServersCache = [];
+
+function getMcModeLabel(mode) {
+  switch (mode) {
+    case "live_embed": return "Live Embed";
+    case "both": return "Live + Avvisi";
+    case "status_alerts": return "Solo Avvisi";
+    case "command_only": return "Solo /mcstatus";
+    default: return mode || "Live Embed";
+  }
+}
+
+async function loadMinecraftServers() {
+  const container = document.getElementById("minecraftServersContainer");
+  if (!container) return;
+
+  try {
+    const res = await fetch(`/api/minecraft/${currentGuildId}`);
+    if (!res.ok) throw new Error("Errore caricamento server Minecraft");
+    const list = await res.json();
+    minecraftServersCache = Array.isArray(list) ? list : [];
+
+    if (minecraftServersCache.length === 0) {
+      container.innerHTML = `
+        <div style="padding: 24px; text-align: center; background: rgba(255,255,255,0.02); border: 1px dashed rgba(255,255,255,0.12); border-radius: 12px; color: var(--text-muted); font-size: 0.88rem;">
+          Nessun server Minecraft configurato. Clicca su <strong>"+ Aggiungi Server"</strong> in alto a destra per monitorare il tuo primo server Java!
+        </div>
+      `;
+      return;
+    }
+
+    let html = `
+      <table class="roles-table" style="min-width: 640px;">
+        <thead>
+          <tr>
+            <th>Server</th>
+            <th>Indirizzo</th>
+            <th>Canale & Modalità</th>
+            <th>Ultimo Stato</th>
+            <th style="text-align: right;">Azioni</th>
+          </tr>
+        </thead>
+        <tbody>
+    `;
+
+    minecraftServersCache.forEach(srv => {
+      const addr = srv.port ? `${srv.host}:${srv.port}` : srv.host;
+      const ch = serverChannels.find(c => c.id === srv.channelId);
+      const channelName = srv.mode === "command_only"
+        ? "Solo comando"
+        : (ch ? `# ${ch.name}` : (srv.channelId || "Non impostato"));
+
+      const state = srv.lastState || {};
+      let statusBadge = `<span class="role-badge" style="color: #94a3b8;">⚪ In attesa</span>`;
+      if (state.isOnline === true) {
+        statusBadge = `<span class="role-badge" style="color: #00e676; border-color: rgba(0,230,118,0.3); background: rgba(0,230,118,0.1);">🟢 Online (${Number(state.playersOnline || 0)}/${Number(state.playersMax || 0)})</span>`;
+      } else if (state.isOnline === false) {
+        statusBadge = `<span class="role-badge" style="color: #ff5252; border-color: rgba(255,82,82,0.3); background: rgba(255,82,82,0.1);">🔴 Offline</span>`;
+      }
+
+      const activeTag = srv.enabled !== false
+        ? ""
+        : `<span style="font-size: 0.72rem; color: #ffb300; margin-left: 6px;">(Pausa)</span>`;
+
+      html += `
+        <tr>
+          <td>
+            <div style="font-weight: 700; color: #fff;">⛏️ ${escapeHtml(srv.name)}${activeTag}</div>
+          </td>
+          <td>
+            <code style="font-family: 'JetBrains Mono', monospace; font-size: 0.8rem; color: #00d2ff;">${escapeHtml(addr)}</code>
+          </td>
+          <td>
+            <div style="color: #e2e8f0; font-weight: 600;">${escapeHtml(channelName)}</div>
+            <div style="font-size: 0.75rem; color: var(--text-muted);">${escapeHtml(getMcModeLabel(srv.mode))}</div>
+          </td>
+          <td>${statusBadge}</td>
+          <td style="text-align: right; white-space: nowrap;">
+            ${srv.mode !== "command_only" && srv.channelId ? `
+              <button type="button" class="btn-reset-text" onclick="publishMinecraftServer('${srv._id}')" style="margin-right: 6px; padding: 6px 10px;">
+                📤 Pubblica
+              </button>
+            ` : ""}
+            <button type="button" class="btn-reset-text" onclick="openMinecraftModal('${srv._id}')" style="margin-right: 6px; padding: 6px 10px;">
+              ✏️ Modifica
+            </button>
+            <button type="button" class="btn-del-role" onclick="deleteMinecraftServer('${srv._id}')">
+              🗑️ Elimina
+            </button>
+          </td>
+        </tr>
+      `;
+    });
+
+    html += `</tbody></table>`;
+    container.innerHTML = html;
+  } catch (err) {
+    console.error(err);
+    container.innerHTML = `<p style="color: #ff5252; font-size: 0.85rem;">Impossibile recuperare i server Minecraft configurati.</p>`;
+  }
+}
+
+function openMinecraftModal(editId = null) {
+  const modal = document.getElementById("minecraftServerModal");
+  const heading = document.getElementById("mcModalHeading");
+  const previewBox = document.getElementById("mcPreviewResultBox");
+  if (previewBox) {
+    previewBox.style.display = "none";
+    previewBox.innerHTML = "";
+  }
+
+  const existing = editId ? minecraftServersCache.find(s => String(s._id) === String(editId)) : null;
+
+  if (existing) {
+    if (heading) heading.textContent = "✏️ Modifica Server Minecraft Java";
+    document.getElementById("mcModalId").value = existing._id;
+    document.getElementById("mcModalName").value = existing.name || "";
+    document.getElementById("mcModalHost").value = existing.host || "";
+    document.getElementById("mcModalPort").value = existing.port || "";
+    document.getElementById("mcModalMode").value = existing.mode || "live_embed";
+    document.getElementById("mcModalChannel").value = existing.channelId || "";
+    document.getElementById("mcModalAlertRole").value = existing.alertRoleId || "";
+
+    const opts = existing.options || {};
+    document.getElementById("mcOptPlayersList").checked = opts.showPlayersList !== false;
+    document.getElementById("mcOptMotd").checked = opts.showMotd !== false;
+    document.getElementById("mcOptVersion").checked = opts.showVersion !== false;
+    document.getElementById("mcOptLatency").checked = opts.showLatency !== false;
+    document.getElementById("mcOptSoftware").checked = opts.showSoftware === true;
+    document.getElementById("mcOptAternos").checked = opts.detectAternosOffline !== false;
+    document.getElementById("mcModalEnabled").checked = existing.enabled !== false;
+  } else {
+    if (heading) heading.textContent = "⛏️ Aggiungi Server Minecraft Java";
+    document.getElementById("mcModalId").value = "";
+    document.getElementById("mcModalName").value = "";
+    document.getElementById("mcModalHost").value = "";
+    document.getElementById("mcModalPort").value = "";
+    document.getElementById("mcModalMode").value = "live_embed";
+    document.getElementById("mcModalChannel").value = "";
+    document.getElementById("mcModalAlertRole").value = "";
+    document.getElementById("mcOptPlayersList").checked = true;
+    document.getElementById("mcOptMotd").checked = true;
+    document.getElementById("mcOptVersion").checked = true;
+    document.getElementById("mcOptLatency").checked = true;
+    document.getElementById("mcOptSoftware").checked = false;
+    document.getElementById("mcOptAternos").checked = true;
+    document.getElementById("mcModalEnabled").checked = true;
+  }
+
+  modal?.classList.add("open");
+}
+
+function closeMinecraftModal() {
+  document.getElementById("minecraftServerModal")?.classList.remove("open");
+}
+
+async function testMinecraftPreview() {
+  const host = document.getElementById("mcModalHost")?.value.trim();
+  const port = document.getElementById("mcModalPort")?.value.trim();
+  const detectAternosOffline = document.getElementById("mcOptAternos")?.checked !== false;
+  const previewBox = document.getElementById("mcPreviewResultBox");
+  const btn = document.getElementById("btnTestMcPreview");
+
+  if (!host) {
+    showToast("⚠️ Inserisci prima un indirizzo IP o dominio Minecraft.", "error");
+    return;
+  }
+
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "⏳ Verifica in corso...";
+  }
+  if (previewBox) {
+    previewBox.style.display = "block";
+    previewBox.innerHTML = `<div style="font-size: 0.85rem; color: var(--text-muted);">Connessione a ${escapeHtml(host)} in corso...</div>`;
+  }
+
+  try {
+    const res = await fetch(`/api/minecraft/${currentGuildId}/preview`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ host, port: port || null, detectAternosOffline })
+    });
+    const data = await res.json();
+
+    if (!res.ok || !data.success) {
+      if (previewBox) {
+        previewBox.innerHTML = `<div style="color: #ff5252; font-size: 0.85rem;">❌ ${escapeHtml(data.message || "Errore verifica server")}</div>`;
+      }
+      return;
+    }
+
+    const st = data.status;
+    const iconHtml = st.iconDataUri
+      ? `<img src="${st.iconDataUri}" alt="Icon" style="width: 48px; height: 48px; border-radius: 8px; image-rendering: pixelated; border: 1px solid rgba(255,255,255,0.15);">`
+      : "";
+
+    const motdHtml = st.motdLines && st.motdLines.length > 0
+      ? `<div style="margin-top: 6px; font-size: 0.78rem; color: #cbd5e1; border-left: 3px solid #00d2ff; padding-left: 8px;">${st.motdLines.map(l => escapeHtml(l)).join("<br>")}</div>`
+      : "";
+
+    const playersHtml = st.online
+      ? `<div style="margin-top: 6px; font-size: 0.78rem; color: #94a3b8;">Giocatori visibili: ${
+          st.playersList && st.playersList.length > 0
+            ? st.playersList.map(p => `<code>${escapeHtml(p)}</code>`).join(", ")
+            : (st.playersOnline > 0 ? "<em>Nomi nascosti dal server</em>" : "<em>Nessuno</em>")
+        }</div>`
+      : "";
+
+    if (previewBox) {
+      previewBox.innerHTML = `
+        <div style="display: flex; align-items: flex-start; gap: 12px;">
+          ${iconHtml}
+          <div style="flex: 1; min-width: 0;">
+            <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+              <span style="font-weight: 700; color: ${st.online ? "#00e676" : "#ff5252"};">
+                ${st.online ? "🟢 ONLINE" : "🔴 OFFLINE"}
+              </span>
+              <span style="font-size: 0.82rem; color: #fff;"><strong>${st.playersOnline}/${st.playersMax}</strong> giocatori</span>
+              ${st.version ? `<span style="font-size: 0.78rem; color: #94a3b8;">• ${escapeHtml(st.version)}</span>` : ""}
+              ${st.latencyMs !== null && st.latencyMs !== undefined ? `<span style="font-size: 0.78rem; color: #00d2ff;">• ${st.latencyMs} ms</span>` : ""}
+            </div>
+            ${st.isOfflineProxy ? `<div style="font-size: 0.76rem; color: #ffb300; margin-top: 4px;">⚠️ Rilevato proxy offline (es. Aternos spento).</div>` : ""}
+            ${motdHtml}
+            ${playersHtml}
+          </div>
+        </div>
+      `;
+    }
+  } catch (err) {
+    if (previewBox) {
+      previewBox.innerHTML = `<div style="color: #ff5252; font-size: 0.85rem;">❌ Errore di rete durante la verifica.</div>`;
+    }
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = "🔍 Verifica Connessione";
+    }
+  }
+}
+
+async function saveMinecraftServer() {
+  const editId = document.getElementById("mcModalId")?.value.trim();
+  const name = document.getElementById("mcModalName")?.value.trim();
+  const host = document.getElementById("mcModalHost")?.value.trim();
+  const portVal = document.getElementById("mcModalPort")?.value.trim();
+  const mode = document.getElementById("mcModalMode")?.value || "live_embed";
+  const channelId = document.getElementById("mcModalChannel")?.value || "";
+  const alertRoleId = document.getElementById("mcModalAlertRole")?.value || "";
+
+  if (!name || !host) {
+    showToast("❌ Nome e Indirizzo IP/Dominio sono obbligatori!", "error");
+    return;
+  }
+  if (mode !== "command_only" && !channelId) {
+    showToast("❌ Seleziona un canale Discord o scegli la modalità 'Solo Comando /mcstatus'.", "error");
+    return;
+  }
+
+  const payload = {
+    name,
+    host,
+    port: portVal ? Number(portVal) : null,
+    mode,
+    channelId,
+    alertRoleId,
+    enabled: document.getElementById("mcModalEnabled")?.checked !== false,
+    options: {
+      showPlayersList: document.getElementById("mcOptPlayersList")?.checked !== false,
+      showMotd: document.getElementById("mcOptMotd")?.checked !== false,
+      showVersion: document.getElementById("mcOptVersion")?.checked !== false,
+      showLatency: document.getElementById("mcOptLatency")?.checked !== false,
+      showSoftware: document.getElementById("mcOptSoftware")?.checked === true,
+      detectAternosOffline: document.getElementById("mcOptAternos")?.checked !== false
+    }
+  };
+
+  const btn = document.getElementById("btnSaveMcModal");
+  if (btn) btn.disabled = true;
+
+  try {
+    const endpoint = editId
+      ? `/api/minecraft/${currentGuildId}/${editId}`
+      : `/api/minecraft/${currentGuildId}`;
+    const res = await fetch(endpoint, {
+      method: editId ? "PUT" : "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload)
+    });
+    const resData = await res.json();
+
+    if (res.ok) {
+      closeMinecraftModal();
+      showToast(`✅ ${resData.message || "Server Minecraft salvato!"}`, "success");
+      await loadMinecraftServers();
+    } else {
+      showToast(`❌ ${resData.message || "Errore durante il salvataggio."}`, "error");
+    }
+  } catch (err) {
+    showToast("❌ Errore di connessione durante il salvataggio.", "error");
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function publishMinecraftServer(id) {
+  try {
+    showToast("⏳ Pubblicazione embed su Discord in corso...", "success");
+    const res = await fetch(`/api/minecraft/${currentGuildId}/${id}/publish`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" }
+    });
+    const data = await res.json();
+    if (res.ok && data.success) {
+      showToast(`✅ ${data.message}`, "success");
+      await loadMinecraftServers();
+    } else {
+      showToast(`❌ ${data.message || "Impossibile pubblicare l'embed."}`, "error");
+    }
+  } catch (err) {
+    showToast("❌ Errore durante la pubblicazione su Discord.", "error");
+  }
+}
+
+async function deleteMinecraftServer(id) {
+  if (!confirm("Sei sicuro di voler rimuovere questo server Minecraft dal monitoraggio?")) return;
+
+  try {
+    const res = await fetch(`/api/minecraft/${currentGuildId}/${id}`, {
+      method: "DELETE"
+    });
+    const data = await res.json();
+    if (res.ok) {
+      showToast("✅ Server Minecraft eliminato.", "success");
+      await loadMinecraftServers();
+    } else {
+      showToast(`❌ ${data.message || "Impossibile eliminare."}`, "error");
+    }
+  } catch (err) {
+    showToast("❌ Errore durante l'eliminazione.", "error");
+  }
 }
 
