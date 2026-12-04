@@ -61,14 +61,16 @@ async function getGuildConfig(guildId) {
       welcomeEnabled: true,
       reactionRolesEnabled: true,
       counterEnabled: true,
-      freeGamesEnabled: false
+      freeGamesEnabled: false,
+      minecraftEnabled: true
     },
     commands: {
       flip: true,
       ping: true,
       roll: true,
       serverinfo: true,
-      userinfo: true
+      userinfo: true,
+      mcstatus: true
     }
   };
 
