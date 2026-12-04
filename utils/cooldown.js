@@ -18,6 +18,7 @@ const cooldowns = new Map();
 const COOLDOWN_SECONDS = {
   classifica: 10,   // Interroga MongoDB Atlas
   traduci: 5,       // Chiama API esterna
+  mcstatus: 5,      // Interroga stato server Minecraft
   serverinfo: 5,    // Fetch membri
   rank: 3,          // Scheda rank personale
   help: 3,
