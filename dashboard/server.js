@@ -18,8 +18,12 @@ const defaultConfig = require("../config/config.js");
 const { getGuildConfig, updateGuildConfig } = require("../utils/guildSettings.js");
 const { loadXPData } = require("../misc/level.js");
 const ReactionRoleModel = require("../models/ReactionRole.js");
+const MinecraftServerModel = require("../models/MinecraftServer.js");
 const { addReactionRole, removeReactionRole } = require("../misc/reactionRoles.js");
 const { broadcastFreeGame, sendTestNotification, verifyFreeStuffSignature, parseWebhookPayload } = require("../misc/freeGames.js");
+const { sanitizeAndValidateTarget, fetchMinecraftStatus } = require("../utils/minecraftQuery.js");
+const { publishServerToChannel } = require("../misc/minecraftMonitor.js");
+const { isDBConnected } = require("../misc/database.js");
 
 module.exports = (client) => {
   const app = express();
@@ -1212,6 +1216,232 @@ module.exports = (client) => {
     } catch (err) {
       console.error(`❌ Errore durante il test giochi gratis per [${targetGuildId}]:`, err.message);
       res.status(500).json({ success: false, message: "Errore interno durante il test: " + err.message });
+    }
+  });
+
+  // Helper condiviso per validazione payload configurazione server Minecraft
+  function parseMinecraftServerBody(body, guild) {
+    const name = String(body?.name || "").trim().slice(0, 64);
+    if (!name) return { error: "Il nome identificativo del server è obbligatorio." };
+
+    const target = sanitizeAndValidateTarget(body?.host, body?.port);
+    if (!target.valid) return { error: target.error };
+
+    const allowedModes = ["live_embed", "status_alerts", "both", "command_only"];
+    const mode = allowedModes.includes(body?.mode) ? body.mode : "live_embed";
+
+    const channelId = typeof body?.channelId === "string" ? body.channelId.trim() : "";
+    if (mode !== "command_only" && !channelId) {
+      return { error: "Seleziona un canale Discord per pubblicare lo stato o gli avvisi." };
+    }
+    if (channelId && guild && !guild.channels.cache.has(channelId)) {
+      return { error: "Il canale Discord selezionato non appartiene a questo server." };
+    }
+
+    const alertRoleId = typeof body?.alertRoleId === "string" ? body.alertRoleId.trim() : "";
+    if (alertRoleId && alertRoleId !== "everyone" && guild && !guild.roles.cache.has(alertRoleId)) {
+      return { error: "Il ruolo selezionato non appartiene a questo server." };
+    }
+
+    const rawOpts = body?.options || {};
+    return {
+      data: {
+        name,
+        host: target.host,
+        port: target.port,
+        channelId,
+        alertRoleId,
+        mode,
+        enabled: body?.enabled !== false,
+        options: {
+          showPlayersList: rawOpts.showPlayersList !== false,
+          showMotd: rawOpts.showMotd !== false,
+          showVersion: rawOpts.showVersion !== false,
+          showSoftware: rawOpts.showSoftware === true,
+          showLatency: rawOpts.showLatency !== false,
+          detectAternosOffline: rawOpts.detectAternosOffline !== false
+        }
+      }
+    };
+  }
+
+  // API Minecraft: Lista server monitorati per-server
+  app.get("/api/minecraft/:guildId", ensureAuthenticated, ensureGuildAdminApi, async (req, res) => {
+    const targetGuildId = req.params.guildId;
+    try {
+      if (!isDBConnected() || !MinecraftServerModel) return res.json([]);
+      const servers = await MinecraftServerModel.find({ guildId: targetGuildId }).sort({ createdAt: 1 }).lean();
+      res.json(servers || []);
+    } catch (err) {
+      res.status(500).json({ message: "Errore caricamento server Minecraft: " + err.message });
+    }
+  });
+
+  // API Minecraft: Test/Anteprima live pre-salvataggio
+  app.post("/api/minecraft/:guildId/preview", ensureAuthenticated, ensureGuildAdminApi, async (req, res) => {
+    try {
+      const target = sanitizeAndValidateTarget(req.body?.host, req.body?.port);
+      if (!target.valid) {
+        return res.status(400).json({ success: false, message: target.error });
+      }
+
+      const detectAternosOffline = req.body?.detectAternosOffline !== false;
+      const status = await fetchMinecraftStatus({
+        host: target.host,
+        port: target.port,
+        detectAternosOffline,
+        includeLatency: true,
+        bypassCache: false
+      });
+
+      res.json({
+        success: true,
+        status: {
+          online: status.online,
+          isOfflineProxy: status.isOfflineProxy,
+          address: status.address,
+          version: status.version,
+          software: status.software,
+          motdLines: status.motdLines,
+          playersOnline: status.playersOnline,
+          playersMax: status.playersMax,
+          playersList: status.playersList,
+          playersSampleLimited: status.playersSampleLimited,
+          latencyMs: status.latencyMs,
+          provider: status.provider,
+          iconDataUri: status.iconBase64 ? `data:image/png;base64,${status.iconBase64}` : null
+        }
+      });
+    } catch (err) {
+      res.status(400).json({ success: false, message: err.message });
+    }
+  });
+
+  // API Minecraft: Aggiungi nuovo server
+  app.post("/api/minecraft/:guildId", ensureAuthenticated, ensureGuildAdminApi, async (req, res) => {
+    const targetGuildId = req.params.guildId;
+    const guild = client.guilds.cache.get(targetGuildId);
+
+    if (!isDBConnected() || !MinecraftServerModel) {
+      return res.status(503).json({ message: "Database MongoDB non disponibile al momento." });
+    }
+
+    try {
+      const maxLimit = defaultConfig.maxMinecraftServersPerGuild || 5;
+      const existingCount = await MinecraftServerModel.countDocuments({ guildId: targetGuildId });
+      if (existingCount >= maxLimit) {
+        return res.status(400).json({ message: `Limite raggiunto: puoi configurare al massimo ${maxLimit} server Minecraft per questo server Discord.` });
+      }
+
+      const parsed = parseMinecraftServerBody(req.body, guild);
+      if (parsed.error) {
+        return res.status(400).json({ message: parsed.error });
+      }
+
+      const created = await MinecraftServerModel.create({
+        guildId: targetGuildId,
+        ...parsed.data
+      });
+
+      res.status(201).json({
+        message: "Server Minecraft aggiunto con successo.",
+        server: created
+      });
+    } catch (err) {
+      res.status(500).json({ message: "Errore salvataggio server Minecraft: " + err.message });
+    }
+  });
+
+  // API Minecraft: Aggiorna server esistente
+  app.put("/api/minecraft/:guildId/:id", ensureAuthenticated, ensureGuildAdminApi, async (req, res) => {
+    const targetGuildId = req.params.guildId;
+    const id = req.params.id;
+    const guild = client.guilds.cache.get(targetGuildId);
+
+    if (!isDBConnected() || !MinecraftServerModel) {
+      return res.status(503).json({ message: "Database MongoDB non disponibile al momento." });
+    }
+
+    try {
+      const existing = await MinecraftServerModel.findOne({ _id: id, guildId: targetGuildId });
+      if (!existing) {
+        return res.status(404).json({ message: "Server Minecraft non trovato." });
+      }
+
+      const parsed = parseMinecraftServerBody(req.body, guild);
+      if (parsed.error) {
+        return res.status(400).json({ message: parsed.error });
+      }
+
+      const updateFields = {
+        ...parsed.data,
+        'lastState.lastHash': '' // Forza aggiornamento embed alla prossima verifica
+      };
+
+      // Se l'admin ha cambiato canale, resetta il vecchio messageId così pubblica nel nuovo canale
+      if (existing.channelId !== parsed.data.channelId) {
+        updateFields.messageId = '';
+      }
+
+      const updated = await MinecraftServerModel.findOneAndUpdate(
+        { _id: id, guildId: targetGuildId },
+        { $set: updateFields },
+        { new: true }
+      );
+
+      res.json({
+        message: "Configurazione server Minecraft aggiornata con successo.",
+        server: updated
+      });
+    } catch (err) {
+      res.status(500).json({ message: "Errore aggiornamento server Minecraft: " + err.message });
+    }
+  });
+
+  // API Minecraft: Pubblica / Aggiorna immediatamente l'embed su Discord
+  app.post("/api/minecraft/:guildId/:id/publish", ensureAuthenticated, ensureGuildAdminApi, async (req, res) => {
+    const targetGuildId = req.params.guildId;
+    const id = req.params.id;
+
+    if (!isDBConnected() || !MinecraftServerModel) {
+      return res.status(503).json({ success: false, message: "Database MongoDB non disponibile al momento." });
+    }
+
+    try {
+      const serverDoc = await MinecraftServerModel.findOne({ _id: id, guildId: targetGuildId }).lean();
+      if (!serverDoc) {
+        return res.status(404).json({ success: false, message: "Server Minecraft non trovato." });
+      }
+
+      const result = await publishServerToChannel(client, serverDoc);
+      if (result.success) {
+        res.json(result);
+      } else {
+        res.status(400).json(result);
+      }
+    } catch (err) {
+      console.error(`❌ Errore pubblicazione embed Minecraft per [${targetGuildId}/${id}]:`, err.message);
+      res.status(500).json({ success: false, message: "Errore interno durante la pubblicazione: " + err.message });
+    }
+  });
+
+  // API Minecraft: Elimina server
+  app.delete("/api/minecraft/:guildId/:id", ensureAuthenticated, ensureGuildAdminApi, async (req, res) => {
+    const targetGuildId = req.params.guildId;
+    const id = req.params.id;
+
+    if (!isDBConnected() || !MinecraftServerModel) {
+      return res.status(503).json({ message: "Database MongoDB non disponibile al momento." });
+    }
+
+    try {
+      const deleted = await MinecraftServerModel.findOneAndDelete({ _id: id, guildId: targetGuildId });
+      if (!deleted) {
+        return res.status(404).json({ message: "Server Minecraft non trovato." });
+      }
+      res.json({ message: "Server Minecraft rimosso con successo." });
+    } catch (err) {
+      res.status(500).json({ message: "Errore eliminazione server Minecraft: " + err.message });
     }
   });
 
