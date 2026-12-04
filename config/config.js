@@ -27,19 +27,22 @@ module.exports = {
     keepOnly: true,
     includeDlc: false
   },
+  maxMinecraftServersPerGuild: 5,
   features: {
     xpEnabled: true,
     levelUpNotificationEnabled: true,
     welcomeEnabled: true,
     reactionRolesEnabled: true,
     counterEnabled: true,
-    freeGamesEnabled: false
+    freeGamesEnabled: false,
+    minecraftEnabled: true
   },
   commands: {
     flip: true,
     ping: true,
     roll: true,
     serverinfo: true,
-    userinfo: true
+    userinfo: true,
+    mcstatus: true
   }
 };
