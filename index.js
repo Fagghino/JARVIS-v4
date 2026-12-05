@@ -18,7 +18,7 @@ const counter = require("./misc/counter");
 const welcome = require("./misc/welcome");
 const { handleXP, handleVoiceXP, flushCache } = require("./misc/level.js");
 const { handleReactionAdd, handleReactionRemove } = require("./misc/reactionRoles");
-const { startMinecraftMonitor, stopMinecraftMonitor } = require("./misc/minecraftMonitor");
+const { startMinecraftMonitor, stopMinecraftMonitor, handleMinecraftButtonInteraction } = require("./misc/minecraftMonitor");
 const { getGuildConfig } = require("./utils/guildSettings.js");
 const fs = require("fs");
 const { checkCooldown } = require("./utils/cooldown");
@@ -111,8 +111,13 @@ client.on("guildDelete", (guild) => {
   console.log(`👋 JARVIS è stato rimosso dal server: "${guild.name}" [${guild.id}]`);
 });
 
-// Gestione degli slash commands e autocomplete
+// Gestione degli slash commands, bottoni persistenti e autocomplete
 client.on("interactionCreate", async (interaction) => {
+  if (interaction.isButton() && interaction.customId.startsWith("mc_btn_")) {
+    await handleMinecraftButtonInteraction(interaction);
+    return;
+  }
+
   if (interaction.isAutocomplete()) {
     const command = client.commands.get(interaction.commandName);
     if (!command?.autocomplete) return;
