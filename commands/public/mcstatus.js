@@ -1,13 +1,14 @@
 /**
- * Comando /mcstatus - Stato Server Minecraft Java Edition (Multi-Server)
+ * Comando /mcstatus - Stato Server Minecraft Java Edition (Card Grafiche stile Falix)
  *
- * Mostra in Embed lo stato online/offline, il numero e i nomi dei giocatori online,
- * versione, MOTD, latenza e icona dei server Minecraft configurati nella Web Dashboard
- * oppure di un server Java specifico indicato dall'utente.
+ * Mostra Card PNG ad alta risoluzione con stato, gauge reali, volti dei giocatori online,
+ * bottoni interattivi ("Indirizzo", "Chi è online", "Aggiorna") ed eventuali link/istruzioni
+ * configurati nella Web Dashboard, oppure interroga un indirizzo IP Java manuale.
  */
 
 const {
   SlashCommandBuilder,
+  EmbedBuilder,
   ActionRowBuilder,
   ButtonBuilder,
   ButtonStyle,
@@ -17,7 +18,12 @@ const MinecraftServerModel = require('../../models/MinecraftServer.js');
 const { isDBConnected } = require('../../misc/database.js');
 const { getGuildConfig } = require('../../utils/guildSettings.js');
 const { fetchMinecraftStatus, sanitizeAndValidateTarget } = require('../../utils/minecraftQuery.js');
-const { buildMinecraftStatusEmbed, buildSummaryEmbed } = require('../../misc/minecraftMonitor.js');
+const {
+  buildMinecraftStatusMessage,
+  buildPlayersCardMessage,
+  buildSummaryEmbed,
+  buildStatusCardComponents
+} = require('../../misc/minecraftMonitor.js');
 
 module.exports = {
   data: new SlashCommandBuilder()
@@ -83,7 +89,6 @@ module.exports = {
       ? await MinecraftServerModel.find({ guildId: interaction.guildId }).lean()
       : [];
 
-    // Helper per trovare un server configurato a partire dall'argomento
     const resolveTargetDoc = () => {
       if (!serverArg) {
         return savedServers.length === 1 ? savedServers[0] : null;
@@ -95,7 +100,6 @@ module.exports = {
       const byName = savedServers.find(s => s.name.toLowerCase() === serverArg.toLowerCase());
       if (byName) return byName;
 
-      // Altrimenti crea un oggetto temporaneo per query manuale ad-hoc
       const check = sanitizeAndValidateTarget(serverArg);
       if (!check.valid) return { invalidError: check.error };
       return {
@@ -110,19 +114,21 @@ module.exports = {
           showVersion: true,
           showSoftware: false,
           showLatency: true,
+          showGauges: true,
           detectAternosOffline: true
-        }
+        },
+        board: {}
       };
     };
 
-    // Caso A: Nessun parametro e ci sono 0 server salvati
+    // Caso A: Nessun parametro e 0 server configurati
     if (!serverArg && savedServers.length === 0) {
       return interaction.editReply({
         content: '⛏️ Nessun server Minecraft configurato su questo server Discord.\nUn amministratore può aggiungerli dalla **Web Dashboard**, oppure puoi specificare un indirizzo manuale con `/mcstatus server:<indirizzo>`.'
       });
     }
 
-    // Caso B: Nessun parametro e ci sono PIÙ server configurati -> Embed riepilogativo + Select Menu
+    // Caso B: Più server salvati -> Embed riepilogo + selettore interattivo per aprire la Card PNG del singolo server
     if (!serverArg && savedServers.length > 1) {
       const renderSummaryPayload = async (bypassCache = false) => {
         const results = await Promise.all(
@@ -146,7 +152,7 @@ module.exports = {
         const summaryEmbed = buildSummaryEmbed(interaction.guild, results);
         const selectMenu = new StringSelectMenuBuilder()
           .setCustomId(`mc_select_${interaction.id}`)
-          .setPlaceholder('Seleziona un server per vedere giocatori e dettagli...')
+          .setPlaceholder('Seleziona un server per vedere Card e Giocatori...')
           .addOptions(
             savedServers.slice(0, 25).map(s => ({
               label: s.name.slice(0, 100),
@@ -165,6 +171,7 @@ module.exports = {
         return {
           embeds: [summaryEmbed],
           files: [],
+          attachments: [],
           components: [
             new ActionRowBuilder().addComponents(selectMenu),
             new ActionRowBuilder().addComponents(refreshBtn)
@@ -178,8 +185,11 @@ module.exports = {
 
       const collector = replyMsg.createMessageComponentCollector({ time: 120000 });
       collector.on('collect', async (compInt) => {
+        // I bottoni persistenti mc_btn_* sul server selezionato sono gestiti globalmente da handleMinecraftButtonInteraction
+        if (compInt.customId.startsWith('mc_btn_')) return;
+
         if (compInt.user.id !== interaction.user.id) {
-          return compInt.reply({ content: 'Solo chi ha eseguito il comando può interagire con questo menu.', ephemeral: true });
+          return compInt.reply({ content: 'Solo chi ha eseguito il comando può usare il selettore.', ephemeral: true });
         }
 
         const now = Date.now();
@@ -205,6 +215,8 @@ module.exports = {
 
         if (activeServerDoc) {
           lastManualRefresh = now;
+          await compInt.deferUpdate();
+
           const opts = activeServerDoc.options || {};
           const status = await fetchMinecraftStatus({
             host: activeServerDoc.host,
@@ -214,7 +226,7 @@ module.exports = {
             bypassCache: compInt.customId.startsWith('mc_refresh_')
           });
 
-          const { embed, files } = buildMinecraftStatusEmbed(activeServerDoc, status, { useAttachment: true });
+          const payload = await buildMinecraftStatusMessage(activeServerDoc, status);
           const selectMenu = new StringSelectMenuBuilder()
             .setCustomId(`mc_select_${interaction.id}`)
             .setPlaceholder(`Selezionato: ${activeServerDoc.name}`)
@@ -228,30 +240,30 @@ module.exports = {
               }))
             ]);
 
-          const refreshBtn = new ButtonBuilder()
-            .setCustomId(`mc_refresh_summary_${interaction.id}`)
-            .setLabel('Aggiorna')
-            .setEmoji('🔄')
-            .setStyle(ButtonStyle.Secondary);
-
-          return compInt.update({
-            embeds: [embed],
-            files,
+          return compInt.editReply({
+            files: payload.files,
+            embeds: payload.embeds,
+            attachments: [],
             components: [
               new ActionRowBuilder().addComponents(selectMenu),
-              new ActionRowBuilder().addComponents(refreshBtn)
+              ...payload.components.slice(0, 4)
             ]
           });
         }
       });
 
       collector.on('end', () => {
-        replyMsg.edit({ components: [] }).catch(() => {});
+        // Mantiene i bottoni persistenti sul server aperto rimuovendo solo il menu selettore scaduto
+        if (activeServerDoc) {
+          replyMsg.edit({ components: buildStatusCardComponents(activeServerDoc) }).catch(() => {});
+        } else {
+          replyMsg.edit({ components: [] }).catch(() => {});
+        }
       });
       return;
     }
 
-    // Caso C: Server singolo (selezionato da autocomplete, unico salvato o indirizzo manuale)
+    // Caso C: Server singolo (salvato su DB o indirizzo manuale ad-hoc)
     const targetDoc = resolveTargetDoc();
     if (!targetDoc) {
       return interaction.editReply({ content: '❌ Server Minecraft non trovato tra quelli configurati.' });
@@ -270,45 +282,61 @@ module.exports = {
         bypassCache
       });
 
-      const { embed, files } = buildMinecraftStatusEmbed(targetDoc, status, { useAttachment: true });
-      const refreshBtn = new ButtonBuilder()
-        .setCustomId(`mc_refresh_${interaction.id}`)
-        .setLabel('Aggiorna')
-        .setEmoji('🔄')
-        .setStyle(ButtonStyle.Secondary);
-
-      return {
-        embeds: [embed],
-        files,
-        components: [new ActionRowBuilder().addComponents(refreshBtn)]
-      };
+      return buildMinecraftStatusMessage(targetDoc, status, {
+        ephemeralInteractionId: targetDoc._id ? null : interaction.id
+      });
     };
 
     try {
-      const replyMsg = await interaction.editReply(await renderSinglePayload(false));
-      let lastRefresh = 0;
+      const payload = await renderSinglePayload(false);
+      const replyMsg = await interaction.editReply(payload);
 
-      const collector = replyMsg.createMessageComponentCollector({ time: 120000 });
-      collector.on('collect', async (compInt) => {
-        if (compInt.user.id !== interaction.user.id) {
-          return compInt.reply({ content: 'Solo chi ha eseguito il comando può aggiornarlo.', ephemeral: true });
-        }
-        const now = Date.now();
-        if (now - lastRefresh < 8000) {
-          return compInt.reply({ content: '⏳ Attendi qualche secondo prima di aggiornare di nuovo.', ephemeral: true });
-        }
-        lastRefresh = now;
+      // Se è una query ad-hoc (senza _id su DB), gestisce i bottoni locali per 2 minuti
+      if (!targetDoc._id) {
+        let lastLocalRefresh = 0;
+        const collector = replyMsg.createMessageComponentCollector({ time: 120000 });
 
-        try {
-          await compInt.update(await renderSinglePayload(true));
-        } catch (err) {
-          await compInt.reply({ content: `❌ Impossibile aggiornare: ${err.message}`, ephemeral: true }).catch(() => {});
-        }
-      });
+        collector.on('collect', async (compInt) => {
+          if (compInt.customId === `mc_local_addr:${interaction.id}`) {
+            const addr = targetDoc.port ? `${targetDoc.host}:${targetDoc.port}` : targetDoc.host;
+            const addrEmbed = new EmbedBuilder()
+              .setColor(0x3b82f6)
+              .setTitle(`Indirizzo di ${targetDoc.name}`)
+              .setDescription(`\`\`\`\n${addr}\n\`\`\``);
+            return compInt.reply({ embeds: [addrEmbed], ephemeral: true });
+          }
 
-      collector.on('end', () => {
-        replyMsg.edit({ components: [] }).catch(() => {});
-      });
+          if (compInt.customId === `mc_local_players:${interaction.id}`) {
+            await compInt.deferReply({ ephemeral: true });
+            const status = await fetchMinecraftStatus({
+              host: targetDoc.host,
+              port: targetDoc.port,
+              detectAternosOffline: true,
+              includeLatency: true
+            });
+            const playersPayload = await buildPlayersCardMessage(targetDoc, status);
+            return compInt.editReply(playersPayload);
+          }
+
+          if (compInt.customId === `mc_local_refresh:${interaction.id}`) {
+            if (compInt.user.id !== interaction.user.id) {
+              return compInt.reply({ content: 'Solo chi ha eseguito il comando può aggiornarlo.', ephemeral: true });
+            }
+            const now = Date.now();
+            if (now - lastLocalRefresh < 8000) {
+              return compInt.reply({ content: '⏳ Attendi qualche secondo prima di aggiornare di nuovo.', ephemeral: true });
+            }
+            lastLocalRefresh = now;
+            await compInt.deferUpdate();
+            const refreshed = await renderSinglePayload(true);
+            return compInt.editReply({ ...refreshed, attachments: [] });
+          }
+        });
+
+        collector.on('end', () => {
+          replyMsg.edit({ components: [] }).catch(() => {});
+        });
+      }
     } catch (err) {
       await interaction.editReply({ content: `❌ Errore durante il controllo del server Minecraft: ${err.message}` });
     }
