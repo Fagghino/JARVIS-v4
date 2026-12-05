@@ -1179,12 +1179,23 @@ function openMinecraftModal(editId = null) {
 
     const opts = existing.options || {};
     document.getElementById("mcOptPlayersList").checked = opts.showPlayersList !== false;
+    document.getElementById("mcOptGauges").checked = opts.showGauges !== false;
     document.getElementById("mcOptMotd").checked = opts.showMotd !== false;
     document.getElementById("mcOptVersion").checked = opts.showVersion !== false;
     document.getElementById("mcOptLatency").checked = opts.showLatency !== false;
     document.getElementById("mcOptSoftware").checked = opts.showSoftware === true;
     document.getElementById("mcOptAternos").checked = opts.detectAternosOffline !== false;
     document.getElementById("mcModalEnabled").checked = existing.enabled !== false;
+
+    const board = existing.board || {};
+    const links = board.links || {};
+    document.getElementById("mcBoardTitle").value = board.title || "";
+    document.getElementById("mcBoardDesc").value = board.description || "";
+    document.getElementById("mcBoardHowToJoin").value = board.howToJoinText || "";
+    document.getElementById("mcLinkWebsite").value = links.websiteUrl || "";
+    document.getElementById("mcLinkStore").value = links.storeUrl || "";
+    document.getElementById("mcLinkVote").value = links.voteUrl || "";
+    document.getElementById("mcLinkMap").value = links.mapUrl || "";
   } else {
     if (heading) heading.textContent = "⛏️ Aggiungi Server Minecraft Java";
     document.getElementById("mcModalId").value = "";
@@ -1195,12 +1206,20 @@ function openMinecraftModal(editId = null) {
     document.getElementById("mcModalChannel").value = "";
     document.getElementById("mcModalAlertRole").value = "";
     document.getElementById("mcOptPlayersList").checked = true;
+    document.getElementById("mcOptGauges").checked = true;
     document.getElementById("mcOptMotd").checked = true;
     document.getElementById("mcOptVersion").checked = true;
     document.getElementById("mcOptLatency").checked = true;
     document.getElementById("mcOptSoftware").checked = false;
     document.getElementById("mcOptAternos").checked = true;
     document.getElementById("mcModalEnabled").checked = true;
+    document.getElementById("mcBoardTitle").value = "";
+    document.getElementById("mcBoardDesc").value = "";
+    document.getElementById("mcBoardHowToJoin").value = "";
+    document.getElementById("mcLinkWebsite").value = "";
+    document.getElementById("mcLinkStore").value = "";
+    document.getElementById("mcLinkVote").value = "";
+    document.getElementById("mcLinkMap").value = "";
   }
 
   modal?.classList.add("open");
@@ -1323,11 +1342,23 @@ async function saveMinecraftServer() {
     enabled: document.getElementById("mcModalEnabled")?.checked !== false,
     options: {
       showPlayersList: document.getElementById("mcOptPlayersList")?.checked !== false,
+      showGauges: document.getElementById("mcOptGauges")?.checked !== false,
       showMotd: document.getElementById("mcOptMotd")?.checked !== false,
       showVersion: document.getElementById("mcOptVersion")?.checked !== false,
       showLatency: document.getElementById("mcOptLatency")?.checked !== false,
       showSoftware: document.getElementById("mcOptSoftware")?.checked === true,
       detectAternosOffline: document.getElementById("mcOptAternos")?.checked !== false
+    },
+    board: {
+      title: document.getElementById("mcBoardTitle")?.value.trim() || "",
+      description: document.getElementById("mcBoardDesc")?.value.trim() || "",
+      howToJoinText: document.getElementById("mcBoardHowToJoin")?.value.trim() || "",
+      links: {
+        websiteUrl: document.getElementById("mcLinkWebsite")?.value.trim() || "",
+        storeUrl: document.getElementById("mcLinkStore")?.value.trim() || "",
+        voteUrl: document.getElementById("mcLinkVote")?.value.trim() || "",
+        mapUrl: document.getElementById("mcLinkMap")?.value.trim() || ""
+      }
     }
   };
 
@@ -1361,7 +1392,7 @@ async function saveMinecraftServer() {
 
 async function publishMinecraftServer(id) {
   try {
-    showToast("⏳ Pubblicazione embed su Discord in corso...", "success");
+    showToast("⏳ Generazione e pubblicazione Status Card su Discord...", "success");
     const res = await fetch(`/api/minecraft/${currentGuildId}/${id}/publish`, {
       method: "POST",
       headers: { "Content-Type": "application/json" }
