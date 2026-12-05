@@ -2100,11 +2100,15 @@
         </div>
 
         <div style="background: rgba(255, 255, 255, 0.03); border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 12px; padding: 14px; margin-bottom: 16px;">
-          <div style="font-size: 0.85rem; font-weight: 700; color: #fff; margin-bottom: 10px;">⚙️ Dettagli mostrati nell'Embed</div>
+          <div style="font-size: 0.85rem; font-weight: 700; color: #fff; margin-bottom: 10px;">⚙️ Dettagli mostrati nella Status Card PNG</div>
           <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px; font-size: 0.84rem; color: #e2e8f0;">
             <label style="display: flex; align-items: center; gap: 8px; cursor: pointer;">
               <input type="checkbox" id="mcOptPlayersList" checked style="accent-color: var(--cyan-primary);">
-              <span>Lista giocatori online</span>
+              <span>Volti giocatori online</span>
+            </label>
+            <label style="display: flex; align-items: center; gap: 8px; cursor: pointer;">
+              <input type="checkbox" id="mcOptGauges" checked style="accent-color: var(--cyan-primary);">
+              <span>Anelli circolari (Slot % / Ping)</span>
             </label>
             <label style="display: flex; align-items: center; gap: 8px; cursor: pointer;">
               <input type="checkbox" id="mcOptMotd" checked style="accent-color: var(--cyan-primary);">
@@ -2128,6 +2132,46 @@
             </label>
           </div>
         </div>
+
+        <details style="background: rgba(0, 180, 216, 0.04); border: 1px solid rgba(0, 180, 216, 0.22); border-radius: 12px; padding: 14px; margin-bottom: 16px;">
+          <summary style="font-size: 0.88rem; font-weight: 700; color: #fff; cursor: pointer;">
+            📋 Box "Come entrare" & Link Bottoni (Opzionale)
+          </summary>
+          <div style="margin-top: 12px;">
+            <div class="form-group" style="margin-bottom: 12px;">
+              <label class="form-label" for="mcBoardTitle">Titolo Box Benvenuto (es. Benvenuto su Survival SMP)</label>
+              <input type="text" id="mcBoardTitle" class="form-control" maxlength="120" placeholder="Opzionale">
+            </div>
+            <div class="form-group" style="margin-bottom: 12px;">
+              <label class="form-label" for="mcBoardDesc">Descrizione Community</label>
+              <textarea id="mcBoardDesc" class="form-control" rows="2" maxlength="1000" style="min-height: 60px;" placeholder="Un server survival accogliente aperto a tutti..."></textarea>
+            </div>
+            <div class="form-group" style="margin-bottom: 12px;">
+              <label class="form-label" for="mcBoardHowToJoin">Istruzioni "Come entrare"</label>
+              <textarea id="mcBoardHowToJoin" class="form-control" rows="3" maxlength="1000" style="min-height: 74px;" placeholder="1. Apri Minecraft Java&#10;2. Multigiocatore -> Aggiungi server -> play.mioserver.it"></textarea>
+            </div>
+            <div class="form-row">
+              <div class="form-group" style="margin-bottom: 10px;">
+                <label class="form-label" for="mcLinkWebsite">Link Sito Web (Sito ↗)</label>
+                <input type="url" id="mcLinkWebsite" class="form-control" maxlength="300" placeholder="https://...">
+              </div>
+              <div class="form-group" style="margin-bottom: 10px;">
+                <label class="form-label" for="mcLinkStore">Link Negozio (Negozio ↗)</label>
+                <input type="url" id="mcLinkStore" class="form-control" maxlength="300" placeholder="https://...">
+              </div>
+            </div>
+            <div class="form-row">
+              <div class="form-group" style="margin-bottom: 0;">
+                <label class="form-label" for="mcLinkVote">Link Vota (Vota ↗)</label>
+                <input type="url" id="mcLinkVote" class="form-control" maxlength="300" placeholder="https://...">
+              </div>
+              <div class="form-group" style="margin-bottom: 0;">
+                <label class="form-label" for="mcLinkMap">Link Mappa Web (Mappa ↗)</label>
+                <input type="url" id="mcLinkMap" class="form-control" maxlength="300" placeholder="https://...">
+              </div>
+            </div>
+          </div>
+        </details>
 
         <label style="display: flex; align-items: center; gap: 10px; cursor: pointer; font-size: 0.88rem; color: #fff; margin-bottom: 18px;">
           <input type="checkbox" id="mcModalEnabled" checked style="width: 17px; height: 17px; accent-color: var(--cyan-primary);">
