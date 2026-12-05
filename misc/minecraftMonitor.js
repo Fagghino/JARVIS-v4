@@ -1,22 +1,37 @@
 /**
- * Sistema di Monitoraggio Server Minecraft Java (Multi-Server)
+ * Sistema di Monitoraggio Server Minecraft Java (Multi-Server) — Visual Card Style
  *
- * Costruisce gli Embed Discord in stile J.A.R.V.I.S., gestisce la Live Card auto-aggiornata
- * con Smart Diffing (edita solo se cambiano i dati) e invia notifiche di cambio stato Online/Offline.
+ * Genera card grafiche PNG in stile moderno (stile Falix), gestisce la Live Card auto-aggiornata
+ * con Smart Diffing (rigenera ed edita solo quando cambiano i dati significativi), gestisce i bottoni
+ * interattivi persistenti su Discord ("Indirizzo", "Chi è online", "Aggiorna") e invia avvisi di cambio stato.
  */
 
-const { EmbedBuilder, AttachmentBuilder, PermissionFlagsBits } = require('discord.js');
+const {
+  EmbedBuilder,
+  AttachmentBuilder,
+  ActionRowBuilder,
+  ButtonBuilder,
+  ButtonStyle,
+  PermissionFlagsBits
+} = require('discord.js');
 const MinecraftServerModel = require('../models/MinecraftServer.js');
 const { getGuildConfig } = require('../utils/guildSettings.js');
 const { fetchMinecraftStatus } = require('../utils/minecraftQuery.js');
+const {
+  renderStatusCardPng,
+  renderPlayersCardPng,
+  renderAlertCardPng
+} = require('../utils/minecraftCardRenderer.js');
 const { isDBConnected } = require('./database.js');
 
 const POLL_INTERVAL_MS = 60 * 1000; // Ogni 60 secondi (allineato a TTL mcstatus.io)
 const EDIT_DELAY_MS = 1200; // Ritardo tra chiamate Discord per evitare HTTP 429
+const BUTTON_REFRESH_COOLDOWN_MS = 10 * 1000;
 
 let monitorInterval = null;
 let initialTimeout = null;
 let isPollRunning = false;
+const refreshCooldownMap = new Map();
 
 /**
  * Escapa caratteri markdown Discord da stringhe esterne (MOTD, nomi giocatore)
@@ -31,54 +46,43 @@ function escapeDiscordMarkdown(text) {
 }
 
 /**
- * Formatta la lista giocatori rispettando il limite Discord di 1024 caratteri per field
+ * Formatta la lista testuale completa giocatori per il comando/dettaglio (rispettando il limite 1024)
  * @param {Object} status
  * @returns {string}
  */
-function formatPlayersListValue(status) {
-  if (!status.online) return 'Nessun giocatore connesso.';
-
+function formatPlayersTextOverflow(status) {
+  if (!status.online) return '';
   const names = status.playersList || [];
-  if (names.length === 0) {
-    if (status.playersOnline > 0) {
-      return `ℹ️ Sono connessi **${status.playersOnline}** giocatori, ma il server non espone i nickname pubblici.`;
-    }
-    return 'Nessun giocatore online al momento.';
-  }
+  if (names.length <= 9) return '';
 
-  const MAX_CHARS = 860;
-  const formattedItems = [];
-  let currentLen = 0;
-
+  const formatted = [];
+  let len = 0;
   for (const name of names) {
-    const safeName = `\`${escapeDiscordMarkdown(name).replace(/`/g, '')}\``;
-    const additionLen = formattedItems.length > 0 ? safeName.length + 3 : safeName.length;
-    if (currentLen + additionLen > MAX_CHARS) {
-      break;
-    }
-    formattedItems.push(safeName);
-    currentLen += additionLen;
+    const safe = `\`${escapeDiscordMarkdown(name).replace(/`/g, '')}\``;
+    if (len + safe.length + 3 > 860) break;
+    formatted.push(safe);
+    len += safe.length + 3;
   }
 
-  let output = formattedItems.join(' • ');
-  const hiddenCount = Math.max(0, status.playersOnline - formattedItems.length);
-
-  if (hiddenCount > 0) {
-    output += `\n*... e altri **${hiddenCount}** giocatori online*`;
+  let text = formatted.join(' • ');
+  const hidden = Math.max(0, status.playersOnline - formatted.length);
+  if (hidden > 0) {
+    text += `\n*... e altri **${hidden}** giocatori online*`;
   }
-
-  return output;
+  return text;
 }
 
 /**
  * Calcola un hash deterministico sui dati visuali per evitare edit inutili quando nulla è cambiato
- * (Esclude intenzionalmente latenza e timestamp per evitare spam di edit ogni minuto)
+ * (Esclude intenzionalmente latenza esatta e timestamp per evitare spam di edit ogni minuto)
  * @param {Object} serverDoc
  * @param {Object} status
  * @returns {string}
  */
 function computeStateHash(serverDoc, status) {
   const opts = serverDoc.options || {};
+  const board = serverDoc.board || {};
+  const links = board.links || {};
   const parts = [
     serverDoc.name || '',
     serverDoc.channelId || '',
@@ -87,7 +91,16 @@ function computeStateHash(serverDoc, status) {
     opts.showMotd !== false ? '1' : '0',
     opts.showVersion !== false ? '1' : '0',
     opts.showSoftware === true ? '1' : '0',
+    opts.showGauges !== false ? '1' : '0',
+    board.title || '',
+    board.description || '',
+    board.howToJoinText || '',
+    links.websiteUrl || '',
+    links.storeUrl || '',
+    links.voteUrl || '',
+    links.mapUrl || '',
     status.online ? 'ON' : 'OFF',
+    status.isOfflineProxy ? 'PROXY' : 'DIRECT',
     status.playersOnline,
     status.playersMax,
     (status.playersList || []).join(','),
@@ -99,118 +112,169 @@ function computeStateHash(serverDoc, status) {
 }
 
 /**
- * Costruisce l'Embed Discord principale dello stato server Minecraft nello stile J.A.R.V.I.S.
+ * Costruisce le righe di Bottoni Interattivi in stile Falix per una Status Card
  * @param {Object} serverDoc
- * @param {Object} status
- * @param {Object} [buildOpts]
- * @param {boolean} [buildOpts.useAttachment=false] - Se true allega la favicon Base64 come File Attachment
- * @returns {{ embed: EmbedBuilder, files: AttachmentBuilder[] }}
+ * @param {string} [ephemeralInteractionId] - Se senza DB _id (query manuale), usa customId locale
+ * @returns {ActionRowBuilder[]}
  */
-function buildMinecraftStatusEmbed(serverDoc, status, buildOpts = {}) {
-  const opts = serverDoc.options || {};
-  const useAttachment = Boolean(buildOpts.useAttachment);
-  const displayName = serverDoc.name || status.host;
-  const files = [];
+function buildStatusCardComponents(serverDoc, ephemeralInteractionId = null) {
+  const rows = [];
+  const serverId = serverDoc._id ? String(serverDoc._id) : null;
 
-  const embed = new EmbedBuilder()
-    .setColor(status.online ? 0x2ecc71 : 0xe74c3c)
-    .setTitle(`⛏️ ${displayName}`)
-    .setFooter({ text: 'J.A.R.V.I.S. • Monitoraggio Minecraft Java' })
-    .setTimestamp(new Date(status.retrievedAt || Date.now()));
-
-  // Gestione Icona (Thumbnail a destra stile /userinfo e /serverinfo)
-  if (status.online) {
-    if (useAttachment && status.iconBase64) {
-      try {
-        const iconBuffer = Buffer.from(status.iconBase64, 'base64');
-        files.push(new AttachmentBuilder(iconBuffer, { name: 'mc-server-icon.png' }));
-        embed.setThumbnail('attachment://mc-server-icon.png');
-      } catch (_) {
-        if (status.iconUrl) embed.setThumbnail(status.iconUrl);
-      }
-    } else if (status.iconUrl) {
-      embed.setThumbnail(status.iconUrl);
-    }
+  const actionRow = new ActionRowBuilder();
+  if (serverId) {
+    actionRow.addComponents(
+      new ButtonBuilder()
+        .setCustomId(`mc_btn_addr:${serverId}`)
+        .setLabel('Indirizzo')
+        .setStyle(ButtonStyle.Primary),
+      new ButtonBuilder()
+        .setCustomId(`mc_btn_players:${serverId}`)
+        .setLabel('Chi è online')
+        .setStyle(ButtonStyle.Secondary),
+      new ButtonBuilder()
+        .setCustomId(`mc_btn_refresh:${serverId}`)
+        .setLabel('Aggiorna')
+        .setEmoji('🔄')
+        .setStyle(ButtonStyle.Secondary)
+    );
+  } else if (ephemeralInteractionId) {
+    actionRow.addComponents(
+      new ButtonBuilder()
+        .setCustomId(`mc_local_addr:${ephemeralInteractionId}`)
+        .setLabel('Indirizzo')
+        .setStyle(ButtonStyle.Primary),
+      new ButtonBuilder()
+        .setCustomId(`mc_local_players:${ephemeralInteractionId}`)
+        .setLabel('Chi è online')
+        .setStyle(ButtonStyle.Secondary),
+      new ButtonBuilder()
+        .setCustomId(`mc_local_refresh:${ephemeralInteractionId}`)
+        .setLabel('Aggiorna')
+        .setEmoji('🔄')
+        .setStyle(ButtonStyle.Secondary)
+    );
   }
 
-  // Descrizione: MOTD se online, messaggio di stato se offline
-  const unixUpdated = Math.floor((status.retrievedAt || Date.now()) / 1000);
-  if (status.online) {
-    const descParts = [];
-    if (opts.showMotd !== false && status.motdLines && status.motdLines.length > 0) {
-      const quotedMotd = status.motdLines
+  if (actionRow.components.length > 0) {
+    rows.push(actionRow);
+  }
+
+  // Seconda riga: Link esterni configurabili (Sito, Negozio, Vota, Mappa)
+  const links = serverDoc.board?.links || {};
+  const linkButtons = [];
+  if (links.websiteUrl) {
+    linkButtons.push(new ButtonBuilder().setLabel('Sito').setStyle(ButtonStyle.Link).setURL(links.websiteUrl));
+  }
+  if (links.storeUrl) {
+    linkButtons.push(new ButtonBuilder().setLabel('Negozio').setStyle(ButtonStyle.Link).setURL(links.storeUrl));
+  }
+  if (links.voteUrl) {
+    linkButtons.push(new ButtonBuilder().setLabel('Vota').setStyle(ButtonStyle.Link).setURL(links.voteUrl));
+  }
+  if (links.mapUrl) {
+    linkButtons.push(new ButtonBuilder().setLabel('Mappa').setStyle(ButtonStyle.Link).setURL(links.mapUrl));
+  }
+
+  if (linkButtons.length > 0) {
+    rows.push(new ActionRowBuilder().addComponents(...linkButtons.slice(0, 5)));
+  }
+
+  return rows;
+}
+
+/**
+ * Costruisce l'intero payload Discord per lo stato (Card PNG + eventuale box Community/MOTD + Bottoni)
+ * @param {Object} serverDoc
+ * @param {Object} status
+ * @param {Object} [options]
+ * @param {string} [options.ephemeralInteractionId]
+ * @returns {Promise<{ files: AttachmentBuilder[], embeds: EmbedBuilder[], components: ActionRowBuilder[], content?: string }>}
+ */
+async function buildMinecraftStatusMessage(serverDoc, status, options = {}) {
+  const opts = serverDoc.options || {};
+  const board = serverDoc.board || {};
+
+  const pngBuffer = await renderStatusCardPng(serverDoc, status);
+  const files = [new AttachmentBuilder(pngBuffer, { name: 'mc-status.png' })];
+  const embeds = [];
+
+  const hasCustomBoard = Boolean(
+    (board.title && board.title.trim()) ||
+    (board.description && board.description.trim()) ||
+    (board.howToJoinText && board.howToJoinText.trim())
+  );
+  const hasMotd = status.online && opts.showMotd !== false && Array.isArray(status.motdLines) && status.motdLines.length > 0;
+
+  if (hasCustomBoard || hasMotd) {
+    const infoEmbed = new EmbedBuilder()
+      .setColor(hasCustomBoard ? 0x3b82f6 : (status.online ? 0x2ecc71 : 0xe74c3c));
+
+    if (board.title && board.title.trim()) {
+      infoEmbed.setTitle(board.title.trim().slice(0, 256));
+    }
+
+    const descBlocks = [];
+    if (board.description && board.description.trim()) {
+      descBlocks.push(board.description.trim());
+    }
+    if (hasMotd) {
+      const motdQuote = status.motdLines
         .slice(0, 3)
         .map(line => `> ${escapeDiscordMarkdown(line)}`)
         .join('\n');
-      descParts.push(quotedMotd);
+      descBlocks.push(motdQuote);
     }
+    if (board.howToJoinText && board.howToJoinText.trim()) {
+      descBlocks.push(`**Come entrare**\n${board.howToJoinText.trim()}`);
+    }
+
+    if (descBlocks.length > 0) {
+      infoEmbed.setDescription(descBlocks.join('\n\n').slice(0, 4000));
+    }
+
+    const unix = Math.floor((status.retrievedAt || Date.now()) / 1000);
     if (serverDoc.mode === 'live_embed' || serverDoc.mode === 'both') {
-      descParts.push(`🔄 Aggiornamento: <t:${unixUpdated}:R>`);
+      infoEmbed.setFooter({ text: 'Si aggiorna automaticamente ogni minuto' });
+      infoEmbed.setTimestamp(new Date(unix * 1000));
+    } else {
+      infoEmbed.setFooter({ text: 'J.A.R.V.I.S. • Monitoraggio Minecraft Java' });
+      infoEmbed.setTimestamp(new Date(unix * 1000));
     }
-    if (descParts.length > 0) {
-      embed.setDescription(descParts.join('\n\n').slice(0, 4000));
-    }
-  } else {
-    const offlineMsg = status.isOfflineProxy
-      ? 'ℹ️ Il server risulta spento o in pausa (proxy offline rilevato).'
-      : 'ℹ️ Il server è attualmente spento o non raggiungibile.';
-    embed.setDescription(`${offlineMsg}\n\n🕒 Ultima verifica: <t:${unixUpdated}:R>`);
+
+    embeds.push(infoEmbed);
   }
 
-  // Campi allineati in stile /serverinfo e /userinfo
-  embed.addFields(
-    {
-      name: status.online ? '🟢 Stato:' : '🔴 Stato:',
-      value: status.online ? '**Online**' : '**Offline**',
-      inline: true
-    },
-    {
-      name: '👥 Giocatori:',
-      value: `**${status.playersOnline}** / **${status.playersMax}**`,
-      inline: true
-    },
-    {
-      name: '🌐 Indirizzo:',
-      value: `\`${status.address}\``,
-      inline: true
-    }
-  );
+  const components = buildStatusCardComponents(serverDoc, options.ephemeralInteractionId);
 
-  if (status.online) {
-    if (opts.showVersion !== false && status.version) {
-      embed.addFields({
-        name: '🧩 Versione:',
-        value: `\`${escapeDiscordMarkdown(status.version).slice(0, 120)}\``,
-        inline: true
-      });
-    }
+  return {
+    files,
+    embeds,
+    components
+  };
+}
 
-    if (opts.showLatency !== false && status.latencyMs !== null && status.latencyMs !== undefined) {
-      embed.addFields({
-        name: '📡 Latenza:',
-        value: `\`${status.latencyMs} ms\``,
-        inline: true
-      });
-    }
+/**
+ * Costruisce il payload con Card Griglia 3x3 "Giocatori Online" (con i volti dei player!)
+ * @param {Object} serverDoc
+ * @param {Object} status
+ * @returns {Promise<{ files: AttachmentBuilder[], embeds: EmbedBuilder[] }>}
+ */
+async function buildPlayersCardMessage(serverDoc, status) {
+  const pngBuffer = await renderPlayersCardPng(serverDoc, status);
+  const files = [new AttachmentBuilder(pngBuffer, { name: 'mc-players.png' })];
+  const embeds = [];
 
-    if (opts.showSoftware === true && status.software) {
-      embed.addFields({
-        name: '🛠️ Software:',
-        value: `\`${escapeDiscordMarkdown(status.software).slice(0, 100)}\``,
-        inline: true
-      });
-    }
-
-    if (opts.showPlayersList !== false) {
-      embed.addFields({
-        name: `🧑‍🤝‍🧑 Giocatori Online (${status.playersOnline}):`,
-        value: formatPlayersListValue(status),
-        inline: false
-      });
-    }
+  const overflowText = formatPlayersTextOverflow(status);
+  if (overflowText) {
+    const extraEmbed = new EmbedBuilder()
+      .setColor(0x3b82f6)
+      .setTitle(`📋 Lista completa giocatori — ${serverDoc.name || status.host}`)
+      .setDescription(overflowText);
+    embeds.push(extraEmbed);
   }
 
-  return { embed, files };
+  return { files, embeds };
 }
 
 /**
@@ -222,12 +286,12 @@ function buildMinecraftStatusEmbed(serverDoc, status, buildOpts = {}) {
 function buildSummaryEmbed(guild, entries) {
   const guildIcon = guild?.iconURL({ size: 256 }) || null;
   const embed = new EmbedBuilder()
-    .setColor(0x3498db)
+    .setColor(0x3b82f6)
     .setAuthor({
       name: `⛏️ Server Minecraft — ${guild?.name || 'Server'}`,
       iconURL: guildIcon
     })
-    .setDescription('Riepilogo in tempo reale di tutti i server Minecraft monitorati. Usa il menu sotto o `/mcstatus <server>` per i dettagli completi.')
+    .setDescription('Riepilogo in tempo reale di tutti i server Minecraft monitorati. Seleziona un server dal menu sotto per aprire la **Card Grafica completa**.')
     .setFooter({ text: 'J.A.R.V.I.S. • Monitoraggio Minecraft Java' })
     .setTimestamp();
 
@@ -260,32 +324,14 @@ function buildSummaryEmbed(guild, entries) {
 }
 
 /**
- * Costruisce l'Embed compatto di notifica cambio stato Online/Offline
+ * Costruisce il payload grafico di avviso cambio stato Online/Offline con Card PNG Alert
  * @param {Object} serverDoc
  * @param {Object} status
- * @returns {{ content: string | undefined, embed: EmbedBuilder, allowedMentions: Object }}
+ * @returns {Promise<{ content: string | undefined, files: AttachmentBuilder[], allowedMentions: Object }>}
  */
-function buildStatusAlertPayload(serverDoc, status) {
-  const displayName = serverDoc.name || status.host;
-  const embed = new EmbedBuilder()
-    .setColor(status.online ? 0x2ecc71 : 0xe74c3c)
-    .setTitle(status.online ? `🟢 ${displayName} è ora ONLINE!` : `🔴 ${displayName} è andato OFFLINE!`)
-    .addFields(
-      { name: '🌐 Indirizzo:', value: `\`${status.address}\``, inline: true },
-      {
-        name: status.online ? '🧩 Versione:' : '🕒 Rilevato:',
-        value: status.online && status.version
-          ? `\`${escapeDiscordMarkdown(status.version).slice(0, 120)}\``
-          : `<t:${Math.floor((status.retrievedAt || Date.now()) / 1000)}:R>`,
-        inline: true
-      }
-    )
-    .setFooter({ text: 'J.A.R.V.I.S. • Avviso Stato Server Minecraft' })
-    .setTimestamp(new Date(status.retrievedAt || Date.now()));
-
-  if (status.online && status.iconUrl) {
-    embed.setThumbnail(status.iconUrl);
-  }
+async function buildStatusAlertPayload(serverDoc, status) {
+  const pngBuffer = await renderAlertCardPng(serverDoc, status);
+  const files = [new AttachmentBuilder(pngBuffer, { name: 'mc-alert.png' })];
 
   let content = undefined;
   let allowedMentions = { parse: [] };
@@ -300,7 +346,118 @@ function buildStatusAlertPayload(serverDoc, status) {
     }
   }
 
-  return { content, embed, allowedMentions };
+  return { content, files, allowedMentions };
+}
+
+/**
+ * Gestisce i bottoni persistenti sulle Status Card pubblicate in chat (funziona anche dopo riavvii del bot!)
+ * @param {import('discord.js').ButtonInteraction} interaction
+ */
+async function handleMinecraftButtonInteraction(interaction) {
+  if (!interaction.isButton() || !interaction.customId.startsWith('mc_btn_')) return false;
+
+  const [action, serverId] = interaction.customId.split(':');
+  if (!serverId || !/^[a-f0-9]{24}$/i.test(serverId)) {
+    await interaction.reply({ content: '❌ Identificativo server non valido.', ephemeral: true }).catch(() => {});
+    return true;
+  }
+
+  if (!isDBConnected()) {
+    await interaction.reply({ content: '⚠️ Database momentaneamente non disponibile, riprova tra poco.', ephemeral: true }).catch(() => {});
+    return true;
+  }
+
+  try {
+    const serverDoc = await MinecraftServerModel.findOne({ _id: serverId, guildId: interaction.guildId }).lean();
+    if (!serverDoc) {
+      await interaction.reply({ content: '❌ Questo server Minecraft non è più configurato su questo server Discord.', ephemeral: true });
+      return true;
+    }
+
+    const opts = serverDoc.options || {};
+
+    // 1. Bottone "Indirizzo"
+    if (action === 'mc_btn_addr') {
+      const addr = serverDoc.port ? `${serverDoc.host}:${serverDoc.port}` : serverDoc.host;
+      const addrEmbed = new EmbedBuilder()
+        .setColor(0x3b82f6)
+        .setTitle(`Indirizzo di ${serverDoc.name}`)
+        .setDescription(`\`\`\`\n${addr}\n\`\`\`Copia l'indirizzo qui sopra e incollalo in **Minecraft Java → Multigiocatore → Aggiungi server**.`)
+        .setFooter({ text: 'J.A.R.V.I.S. • Monitoraggio Minecraft Java' });
+
+      await interaction.reply({ embeds: [addrEmbed], ephemeral: true });
+      return true;
+    }
+
+    // 2. Bottone "Chi è online" -> genera Card Griglia Giocatori con i volti Minecraft
+    if (action === 'mc_btn_players') {
+      await interaction.deferReply({ ephemeral: true });
+      const status = await fetchMinecraftStatus({
+        host: serverDoc.host,
+        port: serverDoc.port,
+        detectAternosOffline: opts.detectAternosOffline !== false,
+        includeLatency: opts.showLatency !== false
+      });
+
+      const payload = await buildPlayersCardMessage(serverDoc, status);
+      await interaction.editReply(payload);
+      return true;
+    }
+
+    // 3. Bottone "Aggiorna" -> cooldown 10s e aggiorna sul posto la Card PNG
+    if (action === 'mc_btn_refresh') {
+      const msgKey = interaction.message?.id || serverId;
+      const now = Date.now();
+      const lastRefresh = refreshCooldownMap.get(msgKey) || 0;
+      if (now - lastRefresh < BUTTON_REFRESH_COOLDOWN_MS) {
+        const waitSec = Math.ceil((BUTTON_REFRESH_COOLDOWN_MS - (now - lastRefresh)) / 1000);
+        await interaction.reply({ content: `⏳ Attendi ancora **${waitSec}s** prima di aggiornare nuovamente.`, ephemeral: true });
+        return true;
+      }
+      refreshCooldownMap.set(msgKey, now);
+
+      await interaction.deferUpdate();
+
+      const status = await fetchMinecraftStatus({
+        host: serverDoc.host,
+        port: serverDoc.port,
+        detectAternosOffline: opts.detectAternosOffline !== false,
+        includeLatency: opts.showLatency !== false,
+        bypassCache: true
+      });
+
+      const payload = await buildMinecraftStatusMessage(serverDoc, status);
+      await interaction.editReply({
+        files: payload.files,
+        embeds: payload.embeds,
+        components: payload.components,
+        attachments: []
+      });
+
+      const newHash = computeStateHash(serverDoc, status);
+      await MinecraftServerModel.findByIdAndUpdate(serverDoc._id, {
+        $set: {
+          'lastState.isOnline': status.online,
+          'lastState.playersOnline': status.playersOnline,
+          'lastState.playersMax': status.playersMax,
+          'lastState.playerNames': status.playersList,
+          'lastState.lastHash': newHash,
+          'lastState.lastCheckedAt': new Date()
+        }
+      }).catch(() => {});
+
+      return true;
+    }
+  } catch (err) {
+    console.error(`❌ [MinecraftButton] Errore interazione [${interaction.customId}]:`, err.message);
+    if (interaction.deferred || interaction.replied) {
+      await interaction.editReply({ content: `❌ Errore durante l'operazione: ${err.message}` }).catch(() => {});
+    } else {
+      await interaction.reply({ content: `❌ Errore: ${err.message}`, ephemeral: true }).catch(() => {});
+    }
+  }
+
+  return true;
 }
 
 /**
@@ -315,12 +472,13 @@ function hasChannelSendPermissions(guild, channel) {
   return (
     perms.has(PermissionFlagsBits.ViewChannel) &&
     perms.has(PermissionFlagsBits.SendMessages) &&
-    perms.has(PermissionFlagsBits.EmbedLinks)
+    perms.has(PermissionFlagsBits.EmbedLinks) &&
+    perms.has(PermissionFlagsBits.AttachFiles)
   );
 }
 
 /**
- * Pubblica o aggiorna manualmente la Live Card di un server dalla Dashboard o su ripristino
+ * Pubblica o aggiorna manualmente la Live Card PNG di un server dalla Dashboard
  * @param {import('discord.js').Client} client
  * @param {Object} serverDoc
  * @param {Object} [prefetchedStatus]
@@ -342,7 +500,7 @@ async function publishServerToChannel(client, serverDoc, prefetchedStatus = null
 
   const channel = guild.channels.cache.get(serverDoc.channelId);
   if (!hasChannelSendPermissions(guild, channel)) {
-    return { success: false, message: 'Permessi insufficienti sul canale selezionato (mancano ViewChannel, SendMessages o EmbedLinks).' };
+    return { success: false, message: 'Permessi insufficienti sul canale selezionato (mancano ViewChannel, SendMessages, EmbedLinks o AttachFiles).' };
   }
 
   const opts = serverDoc.options || {};
@@ -354,16 +512,20 @@ async function publishServerToChannel(client, serverDoc, prefetchedStatus = null
     bypassCache: true
   });
 
-  const { embed } = buildMinecraftStatusEmbed(serverDoc, status, { useAttachment: false });
+  const payload = await buildMinecraftStatusMessage(serverDoc, status);
   let updatedMessageId = serverDoc.messageId || '';
 
-  // Prova a modificare il messaggio live esistente, altrimenti ne crea uno nuovo
   let edited = false;
   if (updatedMessageId) {
     try {
       const existingMsg = await channel.messages.fetch(updatedMessageId);
       if (existingMsg) {
-        await existingMsg.edit({ embeds: [embed] });
+        await existingMsg.edit({
+          files: payload.files,
+          embeds: payload.embeds,
+          components: payload.components,
+          attachments: []
+        });
         edited = true;
       }
     } catch (err) {
@@ -375,7 +537,11 @@ async function publishServerToChannel(client, serverDoc, prefetchedStatus = null
   }
 
   if (!edited) {
-    const sentMsg = await channel.send({ embeds: [embed] });
+    const sentMsg = await channel.send({
+      files: payload.files,
+      embeds: payload.embeds,
+      components: payload.components
+    });
     updatedMessageId = sentMsg.id;
   }
 
@@ -397,7 +563,7 @@ async function publishServerToChannel(client, serverDoc, prefetchedStatus = null
 
   return {
     success: true,
-    message: edited ? 'Embed di stato aggiornato nel canale Discord!' : 'Nuovo Embed di stato pubblicato nel canale Discord!',
+    message: edited ? 'Status Card aggiornata nel canale Discord!' : 'Nuova Status Card pubblicata nel canale Discord!',
     messageId: updatedMessageId
   };
 }
@@ -457,21 +623,25 @@ async function runMonitorTick(client) {
 
         // 1. Gestione Avviso Cambio Stato Online <-> Offline (salta se prevOnline === null al primo check)
         const hasStatusChanged = prevOnline !== null && prevOnline !== status.online;
-        if (hasStatusChanged) {
+        if (hasStatusChanged || (prevOnline === null && status.online)) {
           stateUpdates['lastState.lastStatusChangeAt'] = new Date();
-          if (serverDoc.mode === 'status_alerts' || serverDoc.mode === 'both') {
-            const alertPayload = buildStatusAlertPayload(serverDoc, status);
-            await channel.send({
-              content: alertPayload.content,
-              embeds: [alertPayload.embed],
-              allowedMentions: alertPayload.allowedMentions
-            }).catch(err => console.warn(`⚠️ [MinecraftMonitor] Errore invio alert stato:`, err.message));
-          }
+          // Assicura che renderStatusCardPng possa mostrare subito il tempo online coerente
+          if (!serverDoc.lastState) serverDoc.lastState = {};
+          serverDoc.lastState.lastStatusChangeAt = stateUpdates['lastState.lastStatusChangeAt'];
         }
 
-        // 2. Gestione Live Embed auto-aggiornato (solo se hash cambiato o nessun messaggio ancora creato)
+        if (hasStatusChanged && (serverDoc.mode === 'status_alerts' || serverDoc.mode === 'both')) {
+          const alertPayload = await buildStatusAlertPayload(serverDoc, status);
+          await channel.send({
+            content: alertPayload.content,
+            files: alertPayload.files,
+            allowedMentions: alertPayload.allowedMentions
+          }).catch(err => console.warn('⚠️ [MinecraftMonitor] Errore invio alert stato:', err.message));
+        }
+
+        // 2. Gestione Live Card auto-aggiornata (solo se hash cambiato o nessun messaggio ancora creato)
         if ((serverDoc.mode === 'live_embed' || serverDoc.mode === 'both') && (prevHash !== newHash || !serverDoc.messageId)) {
-          const { embed } = buildMinecraftStatusEmbed(serverDoc, status, { useAttachment: false });
+          const payload = await buildMinecraftStatusMessage(serverDoc, status);
           let msgId = serverDoc.messageId;
           let updated = false;
 
@@ -479,7 +649,12 @@ async function runMonitorTick(client) {
             try {
               const existingMsg = await channel.messages.fetch(msgId);
               if (existingMsg) {
-                await existingMsg.edit({ embeds: [embed] });
+                await existingMsg.edit({
+                  files: payload.files,
+                  embeds: payload.embeds,
+                  components: payload.components,
+                  attachments: []
+                });
                 updated = true;
               }
             } catch (err) {
@@ -491,7 +666,11 @@ async function runMonitorTick(client) {
           }
 
           if (!updated) {
-            const sentMsg = await channel.send({ embeds: [embed] }).catch(() => null);
+            const sentMsg = await channel.send({
+              files: payload.files,
+              embeds: payload.embeds,
+              components: payload.components
+            }).catch(() => null);
             if (sentMsg) {
               msgId = sentMsg.id;
               updated = true;
@@ -508,7 +687,6 @@ async function runMonitorTick(client) {
 
         await MinecraftServerModel.findByIdAndUpdate(serverDoc._id, { $set: stateUpdates }).catch(() => {});
 
-        // Delay sequenziale per prevenire HTTP 429 su Discord API
         await new Promise(resolve => setTimeout(resolve, EDIT_DELAY_MS));
       } catch (serverErr) {
         console.error(`❌ [MinecraftMonitor] Errore monitoraggio server [${serverDoc._id}]:`, serverErr.message);
@@ -538,7 +716,7 @@ function startMinecraftMonitor(client) {
   }, POLL_INTERVAL_MS);
   if (typeof monitorInterval.unref === 'function') monitorInterval.unref();
 
-  console.log('⛏️ Modulo Monitoraggio Minecraft Java avviato (ciclo ogni 60s).');
+  console.log('⛏️ Modulo Monitoraggio Minecraft Java avviato (Card PNG + ciclo ogni 60s).');
 }
 
 /**
@@ -560,7 +738,9 @@ module.exports = {
   stopMinecraftMonitor,
   runMonitorTick,
   publishServerToChannel,
-  buildMinecraftStatusEmbed,
+  handleMinecraftButtonInteraction,
+  buildMinecraftStatusMessage,
+  buildPlayersCardMessage,
   buildSummaryEmbed,
   buildStatusAlertPayload,
   computeStateHash,
