@@ -1219,6 +1219,22 @@ module.exports = (client) => {
     }
   });
 
+  // Helper per validare URL http/https opzionali nella scheda community Minecraft
+  function sanitizeOptionalHttpUrl(rawUrl, fieldLabel) {
+    if (!rawUrl || typeof rawUrl !== "string") return { url: "" };
+    const trimmed = rawUrl.trim();
+    if (!trimmed) return { url: "" };
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+        return { error: `Il link "${fieldLabel}" deve iniziare con http:// o https://.` };
+      }
+      return { url: parsed.toString().slice(0, 300) };
+    } catch (_) {
+      return { error: `Il link "${fieldLabel}" non è un URL valido.` };
+    }
+  }
+
   // Helper condiviso per validazione payload configurazione server Minecraft
   function parseMinecraftServerBody(body, guild) {
     const name = String(body?.name || "").trim().slice(0, 64);
@@ -1243,6 +1259,21 @@ module.exports = (client) => {
       return { error: "Il ruolo selezionato non appartiene a questo server." };
     }
 
+    const rawBoard = body?.board || {};
+    const rawLinks = rawBoard?.links || {};
+    const linkChecks = [
+      ["websiteUrl", "Sito Web"],
+      ["storeUrl", "Negozio"],
+      ["voteUrl", "Vota"],
+      ["mapUrl", "Mappa"]
+    ];
+    const cleanLinks = {};
+    for (const [key, label] of linkChecks) {
+      const check = sanitizeOptionalHttpUrl(rawLinks[key], label);
+      if (check.error) return { error: check.error };
+      cleanLinks[key] = check.url;
+    }
+
     const rawOpts = body?.options || {};
     return {
       data: {
@@ -1259,7 +1290,14 @@ module.exports = (client) => {
           showVersion: rawOpts.showVersion !== false,
           showSoftware: rawOpts.showSoftware === true,
           showLatency: rawOpts.showLatency !== false,
+          showGauges: rawOpts.showGauges !== false,
           detectAternosOffline: rawOpts.detectAternosOffline !== false
+        },
+        board: {
+          title: String(rawBoard.title || "").trim().slice(0, 120),
+          description: String(rawBoard.description || "").trim().slice(0, 1000),
+          howToJoinText: String(rawBoard.howToJoinText || "").trim().slice(0, 1000),
+          links: cleanLinks
         }
       }
     };
