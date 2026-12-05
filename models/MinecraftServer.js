@@ -19,7 +19,19 @@ const minecraftServerSchema = new mongoose.Schema({
     showVersion: { type: Boolean, default: true },
     showSoftware: { type: Boolean, default: false },
     showLatency: { type: Boolean, default: true },
+    showGauges: { type: Boolean, default: true },
     detectAternosOffline: { type: Boolean, default: true }
+  },
+  board: {
+    title: { type: String, default: '', trim: true, maxlength: 120 },
+    description: { type: String, default: '', trim: true, maxlength: 1000 },
+    howToJoinText: { type: String, default: '', trim: true, maxlength: 1000 },
+    links: {
+      websiteUrl: { type: String, default: '', trim: true, maxlength: 300 },
+      storeUrl: { type: String, default: '', trim: true, maxlength: 300 },
+      voteUrl: { type: String, default: '', trim: true, maxlength: 300 },
+      mapUrl: { type: String, default: '', trim: true, maxlength: 300 }
+    }
   },
   enabled: { type: Boolean, default: true },
   lastState: {
